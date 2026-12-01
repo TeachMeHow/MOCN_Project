@@ -1,0 +1,14 @@
+[project]
+name = "cesnet-long-horizon-forecast"
+version = "0.1.0"
+description = "CESNET-TimeSeries26 daily traffic forecasting proof of concept"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "h5py>=3.16.0",
+]
+
+[project.optional-dependencies]
+cesnet = ["cesnet-tszoo", "ipython"]
+patchtst = ["torch"]
+viz = ["matplotlib>=3.7", "numpy>=1.26"]
