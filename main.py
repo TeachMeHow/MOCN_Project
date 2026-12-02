@@ -168,45 +168,52 @@ def run_period(data, config, plot_path=None):
 
     model_type = {"persistence": None, "seasonal_naive": None, "linear": LinearRegression}[model_name]
     results = []
-    for institution in data["id_institution"].unique():
-        held_out = data["id_institution"] == institution
-        fold_train, fold_test, preprocessing_stats = prepare_data(
-            data.loc[~held_out], data.loc[held_out], preprocessing, institution
-        )
-        column = "n_bytes_processed"
+    groups = assign_traffic_groups(data)
+    for group_name in ["low", "medium", "high"]:
+        group_ids = groups[groups == group_name].index
+        if len(group_ids) < 2:
+            continue # At least 2 institutions are needed to test an institution and to test the other
+        group_data = data[data["id_institution"].isin(group_ids)]
+        for institution in group_data["id_institution"].unique():
+            held_out = data["id_institution"] == institution
+            fold_train, fold_test, preprocessing_stats = prepare_data(
+                data.loc[~held_out], data.loc[held_out], preprocessing, institution
+            )
+            column = "n_bytes_processed"
 
-        model = None
-        if model_type is not None:
-            histories, targets = [], []
-            for _, series in fold_train.groupby("id_institution"):
-                history, target, _, _ = forecast_windows(
-                    series, column, lookback, horizon, step=1
-                )
-                histories.append(history)
-                targets.append(target)
-            model = model_type().fit(np.concatenate(histories), np.concatenate(targets))
+            model = None
+            if model_type is not None:
+                histories, targets = [], []
+                for _, series in fold_train.groupby("id_institution"):
+                    history, target, _, _ = forecast_windows(
+                        series, column, lookback, horizon, step=1
+                    )
+                    histories.append(history)
+                    targets.append(target)
+                model = model_type().fit(np.concatenate(histories), np.concatenate(targets))
 
-        history, _, actual, origins = forecast_windows(
-            fold_test, column, lookback, horizon, step=horizon
-        )
-        if len(history) == 0:
-            continue
-        if model_name == "seasonal_naive":
-            prediction = seasonal_naive(history, horizon)
-        elif model is None:
-            prediction = np.repeat(history[:, -1:], horizon, axis=1)
-        else:
-            prediction = model.predict(history)
+            history, _, actual, origins = forecast_windows(
+                fold_test, column, lookback, horizon, step=horizon
+            )
+            if len(history) == 0:
+                continue
+            if model_name == "seasonal_naive":
+                prediction = seasonal_naive(history, horizon)
+            elif model is None:
+                prediction = np.repeat(history[:, -1:], horizon, axis=1)
+            else:
+                prediction = model.predict(history)
             
-        if preprocessing["standardize"]:
-            mean, std = preprocessing_stats.loc[institution, ["mean", "std"]]
-            prediction = prediction * std + mean
-        if plot_path is not None and not results:
-            plot_forecast(fold_test, institution, origins, prediction, plot_path)
-        results.append(evaluate_forecasts(
-            institution, origins, actual, prediction, config["error_period"]
-        ))
-
+            if preprocessing["standardize"]:
+                mean, std = preprocessing_stats.loc[institution, ["mean", "std"]]
+                prediction = prediction * std + mean
+            if plot_path is not None and not results:
+                plot_forecast(fold_test, institution, origins, prediction, plot_path)
+            eval_df = evaluate_forecasts(
+                institution, origins, actual, prediction, config["error_period"]
+            )
+            eval_df["traffic_group"] = group_name # to know from which group the score refers to
+            results.append(eval_df)
     return pd.concat(results, ignore_index=True)
 
 
@@ -223,11 +230,32 @@ def compare_experiments(baseline, candidate, baseline_name, candidate_name, erro
     }, index=[baseline_name, candidate_name])
 
 
+def clean_institutions(data, max_missing_ratio = 0.2):
+    # Institutions with too many missing values (NaN) are excluded
+    clean = data.copy()
+    clean["n_bytes"] = clean["n_bytes"].replace([np.inf, -np.inf], np.nan)
+    missing_ratio = clean.groupby("id_institution")["n_bytes"].apply(lambda s: s.isna().mean)
+    valids_ids = missing_ratio[missing_ratio <= max_missing_ratio].index
+    return clean[clean["id_institution"].isin(valid_ids)]
+
+def zero_fill(values, institutions, means):
+    return values.fillna(0.0)
+
+def assign_traffic_groups(data):
+    # Categorize the institutions in "low", "medium" or "high" depending on the mean trafic
+    clean_bytes = data["n_bytes"].replace([np.inf, -np.inf], np.nan)
+    medians = clean_bytes.groupby(data["id_institution"]).median().dropna()
+    groups = pd.qcut(medians, q=3, labels=["low", "medium", "high"])
+    return groups
+
+
+
+
 def main():
     data = {
         "benchmark_id": "871f5972109e",  # Hourly institution data.
         "data_root": "data",
-        "institution_count": 20,
+        "institution_count": 60,
         "seed": 7,
         "features": ["id_institution", "id_time", "n_bytes"],
         "period_start_weeks": (0, 10, 20),
