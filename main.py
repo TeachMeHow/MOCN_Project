@@ -223,11 +223,32 @@ def compare_experiments(baseline, candidate, baseline_name, candidate_name, erro
     }, index=[baseline_name, candidate_name])
 
 
+def clean_institutions(data, max_missing_ratio = 0.2):
+    # Institutions with too many missing values (NaN) are excluded
+    clean = data.copy()
+    clean["n_bytes"] = clean["n_bytes"].replace([np.inf, -np.inf], np.nan)
+    missing_ratio = clean.groupby("id_institution")["n_bytes"].apply(lambda s: s.isna().mean)
+    valids_ids = missing_ratio[missing_ratio <= max_missing_ratio].index
+    return clean[clean["id_institution"].isin(valid_ids)]
+
+def zero_fill(values, institutions, means):
+    return values.fillna(0.0)
+
+def assign_traffic_groups(data):
+    # Categorize the institutions in "low", "medium" or "high" depending on the mean trafic
+    clean_bytes = data["n_bytes"].replace([np.inf, -np.inf], np.nan)
+    medians = clean_bytes.groupby(data["id_institution"]).median().dropna()
+    groups = pd.qcut(medians, q=3, labels=["low", "medium", "high"])
+    return groups
+
+
+
+
 def main():
     data = {
         "benchmark_id": "871f5972109e",  # Hourly institution data.
         "data_root": "data",
-        "institution_count": 20,
+        "institution_count": 60,
         "seed": 7,
         "features": ["id_institution", "id_time", "n_bytes"],
         "period_start_weeks": (0, 10, 20),
